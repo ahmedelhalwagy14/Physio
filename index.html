@@ -139,6 +139,7 @@ details ol{margin:0;padding-inline-start:1.4em}
 .st.partial[aria-pressed=true]{background:var(--mid);border-color:var(--mid);color:#fff}
 .btn,.chip{transition:transform .12s,background .2s,border-color .2s}
 .btn:active,.chip:active,.st:active,.day:active,.tm:active,.pain button:active{transform:scale(.94)}
+.doneat{color:var(--ok);font-weight:700}
 .pop [aria-pressed=true].st,.pop .tick{animation:pop .4s ease-out}
 .enter{animation:rise .35s ease-out backwards}
 .face{display:flex;align-items:center;gap:12px;min-height:52px}
@@ -436,6 +437,7 @@ const todayIdx = p => dayDiff(p.start_date, isoDay(new Date()));
 const sessionsOf = p => p.days.length * p.rounds;
 /* Why an update needs the therapist's attention; empty when nothing does. Blank notes do not count. */
 const reviewWhy = c => !c || c.reviewed_at ? [] : [c.status === "not_done" && "not done", c.status === "partial" && "partly done", c.pain >= HIGH_PAIN && "high pain", c.comment?.trim() && "has a note"].filter(Boolean);
+const doneAt = c => c?.status === "done" && c.done_at ? "Done at " + fmtTime(c.done_at) : "";
 const needsReview = c => reviewWhy(c).length > 0;
 /* Every scheduled exercise, in session order. Adherence counts past days plus anything already
    reported; today is not held against the client until they report it. Partial counts as half. */
@@ -582,6 +584,7 @@ function cardHTML(x, i, list) {
     ${caution ? `<p class="note caution"><b>Watch out:</b> ${esc(caution)}</p>` : ""}
     ${e.therapist_note ? `<p class="note th pre"><b>Therapist note:</b> ${esc(e.therapist_note)}</p>` : ""}
     <div class="status" role="group" aria-label="Exercise status">${[["done", "✓"], ["not_done", "✕"], ["partial", "½"]].map(([s, g]) => `<button type="button" class="st ${s}" data-act="status" data-v="${s}" aria-pressed="${c?.status === s}"><i aria-hidden="true">${g}</i>${STATUS[s]}</button>`).join("")}</div>
+    ${doneAt(c) ? `<p class="small doneat">✓ ${doneAt(c)}</p>` : ""}
     ${showForm ? `
     ${c?.status === "not_done" || c?.status === "partial" ? `<label class="f">Reason (optional)<select class="in" data-in="reason"><option value="">Choose a reason</option>${Object.keys(REASONS).map(o => `<option value="${o}" ${c.reason === o ? "selected" : ""}>${reason(o)}</option>`).join("")}</select></label>` : ""}
     <div class="stack" style="gap:8px"><div class="face">${face(c?.pain)}<div><span class="small" id="p${k}" style="font-weight:600">Any pain? (optional)</span><br><b>${c?.pain != null ? c.pain + "/10 · " : ""}${painWord(c?.pain)}</b></div></div>
@@ -605,9 +608,10 @@ function renderSave() {
 function autoSave(ms = LOCAL ? 400 : 1200) { clearTimeout(C.timer); C.timer = setTimeout(saveClient, ms); }
 function edit(card, patch, rerender = true) {
   const k = card.dataset.k, [exercise_id, round] = k.split(":"), base = C.data.checkins.find(c => ckey(c.exercise_id, c.round) === k);
-  const cur = C.drafts[k] || { exercise_id, round: +round, status: base?.status ?? null, pain: base?.pain ?? null, reason: base?.reason || "", comment: base?.comment || "" };
+  const cur = C.drafts[k] || { exercise_id, round: +round, status: base?.status ?? null, pain: base?.pain ?? null, reason: base?.reason || "", comment: base?.comment || "", done_at: base?.done_at || null };
   const next = { ...cur, ...patch, v: uuid() };
   if (next.status === "done" || !next.status) next.reason = "";
+  next.done_at = next.status !== "done" ? null : cur.status === "done" ? cur.done_at : new Date().toISOString();   // the moment of the tap, even when offline
   const same = ["status", "pain"].every(f => (next[f] ?? null) === (base?.[f] ?? null)) && ["reason", "comment"].every(f => next[f].trim() === (base?.[f] || "").trim());
   if (same && !C.saving) delete C.drafts[k]; else C.drafts[k] = next;
   if (!nDrafts()) C.error = "";
@@ -676,7 +680,7 @@ function logHTML(p, st) {
     <span class="pill ${c?.status || "none"}">${c?.status ? STATUS[c.status] : missed ? "Not reported" : "Not reported yet"}</span>
     ${c?.pain != null ? `<span class="pill ${c.pain >= HIGH_PAIN ? "pain-hi" : "none"}">Pain ${c.pain}/10</span>` : ""}${c?.reason ? `<span class="small">Reason: ${esc(reason(c.reason))}</span>` : ""}</div>
     <div class="row">${needsReview(c) ? `<button type="button" class="btn" data-act="review" data-id="${c.id}">Mark reviewed</button>` : ""}<button type="button" class="link" data-act="editx" data-id="${e.id}">${e.therapist_note ? "Edit your note" : "Add a note"}</button></div></div>
-    ${c?.comment ? `<p class="pre" dir="auto">${esc(c.comment)}</p>` : ""}${c ? `<p class="small muted">${fmtTime(c.updated_at)}${c.reviewed_at ? " · Reviewed" : ""}</p>` : ""}${e.therapist_note ? `<p class="note th small pre">${esc(e.therapist_note)}</p>` : ""}</div>`).join("")}</section>`).join("") || `<div class="empty">No matching updates.</div>`}`;
+    ${c?.comment ? `<p class="pre" dir="auto">${esc(c.comment)}</p>` : ""}${c ? `<p class="small muted">${doneAt(c) || fmtTime(c.updated_at)}${c.reviewed_at ? " · Reviewed" : ""}</p>` : ""}${e.therapist_note ? `<p class="note th small pre">${esc(e.therapist_note)}</p>` : ""}</div>`).join("")}</section>`).join("") || `<div class="empty">No matching updates.</div>`}`;
 }
 function planHTML(p, d) {
   return p.days.map((_, i) => {
@@ -753,9 +757,9 @@ function exDialog(e, day) {
 function download(name, type, text) { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }
 const csvCell = v => { v = String(v ?? ""); if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; return `"${v.replace(/"/g, '""')}"`; };   // blocks spreadsheet formulas in typed text
 function exportCSV() {
-  const p = C.data.program, rows = [["round", "day", "date", "exercise", "target_sets_reps", "start_with", "status", "pain", "reason", "comment", "therapist_note", "updated_at", "reviewed_at"]];
+  const p = C.data.program, rows = [["round", "day", "date", "exercise", "target_sets_reps", "start_with", "status", "pain", "reason", "comment", "therapist_note", "done_at", "updated_at", "reviewed_at"]];
   for (const { e, r, s, c, missed } of slots(C.data)) if (c || missed)
-    rows.push([r, e.day_number, isoDay(addDays(p.start_date, s)), e.name, e.sets_reps, e.start_with, c?.status || (missed ? "not_reported" : ""), c?.pain, c?.reason, c?.comment, e.therapist_note, c?.updated_at, c?.reviewed_at]);
+    rows.push([r, e.day_number, isoDay(addDays(p.start_date, s)), e.name, e.sets_reps, e.start_with, c?.status || (missed ? "not_reported" : ""), c?.pain, c?.reason, c?.comment, e.therapist_note, c?.done_at, c?.updated_at, c?.reviewed_at]);
   download(`physio-${isoDay(new Date())}.csv`, "text/csv;charset=utf-8", "\ufeff" + rows.map(r => r.map(csvCell).join(",")).join("\r\n"));
 }
 function exportJSON() { download(`physio-${isoDay(new Date())}.json`, "application/json", JSON.stringify({ exported_at: new Date().toISOString(), ...C.data }, null, 2)); }
@@ -766,7 +770,7 @@ function fillPrint() {
   for (let s = 0; s < sessionsOf(p); s++) {
     const xs = st.all.filter(x => x.s === s); if (!xs.length) continue;
     h += `<table><caption>${sessionName(p, s)} · ${esc(dayTitle(p, s))} · ${fmtDate(addDays(p.start_date, s))}</caption><thead><tr>${heads.map(x => `<th>${x}</th>`).join("")}</tr></thead><tbody>${xs.map(({ e, c }) =>
-      `<tr>${[e.name, e.sets_reps, e.start_with, e.hold, c?.status ? STATUS[c.status] : "", c?.pain ?? "", [c?.reason && reason(c.reason), c?.comment, e.therapist_note && "Therapist: " + e.therapist_note].filter(Boolean).join(" | ")].map(v => `<td>${esc(v)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+      `<tr>${[e.name, e.sets_reps, e.start_with, e.hold, c?.status ? STATUS[c.status] : "", c?.pain ?? "", [doneAt(c), c?.reason && reason(c.reason), c?.comment, e.therapist_note && "Therapist: " + e.therapist_note].filter(Boolean).join(" | ")].map(v => `<td>${esc(v)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
   }
   $("#print").innerHTML = h + `<p>For assigned rehabilitation tracking only; contact your therapist for acute pain or new symptoms.</p>`;
 }
